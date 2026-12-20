@@ -35,7 +35,9 @@ final class Toolbox: NSView {
         self.canvas = canvas
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 48))
         for tool in Tool.allCases where tool != .select {
-            toggles[tool] = button(tool.symbol, tool.rawValue) { [weak canvas] in canvas?.setTool(tool) }
+            toggles[tool] = button(tool.symbol, tool.rawValue) { [weak canvas] in
+                canvas?.setTool(canvas?.tool == tool ? .select : tool)
+            }
         }
         colorButton = button("circle.fill", "标注颜色") { [weak self] in self?.styleMenu(color: true) }
         _ = button("line.3.horizontal.decrease", "粗细和字号") { [weak self] in self?.styleMenu(color: false) }
@@ -153,7 +155,9 @@ final class Toolbox: NSView {
     static func cornerControls(for canvas: Canvas) -> NSView {
         let view = NSView(frame: CGRect(x: 0, y: 0, width: 292, height: 92))
         let shot = RadiusControl("截图圆角", radius: canvas.radius) { [weak canvas] in canvas?.radius = $0 }
-        let box = RadiusControl("矩形圆角", radius: canvas.boxRadius) { [weak canvas] in canvas?.boxRadius = $0 }
+        let box = RadiusControl("矩形圆角", radius: canvas.displayedBoxRadius) { [weak canvas] in
+            canvas?.boxRadius = $0
+        }
         shot.setFrameOrigin(CGPoint(x: 16, y: 50))
         box.setFrameOrigin(CGPoint(x: 16, y: 14))
         view.addSubview(shot)
@@ -209,7 +213,7 @@ final class Toolbox: NSView {
             circle.stroke()
             return true
         }
-        buttons[.undo]?.isEnabled = canvas.art?.marks.isEmpty == false
-        buttons[.redo]?.isEnabled = canvas.art?.future.isEmpty == false
+        buttons[.undo]?.isEnabled = canvas.art?.canUndo == true
+        buttons[.redo]?.isEnabled = canvas.art?.canRedo == true
     }
 }

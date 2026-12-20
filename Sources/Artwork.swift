@@ -65,7 +65,7 @@ struct Shot {
 }
 
 enum Tool: String, CaseIterable {
-    case select = "移动选区"
+    case select = "选择标注或移动选区"
     case box = "矩形"
     case oval = "椭圆"
     case arrow = "箭头"
@@ -95,14 +95,14 @@ struct Mark {
     var rect: CGRect { CGRect(between: points[0], and: points.last!) }
     var font: NSFont { .systemFont(ofSize: width * 3 + 11, weight: .semibold) }
 
-    func draw(on base: Shot) {
+    // 绘制和鼠标命中共用路径，包括圆角、箭头的两翼和整条笔迹。
+    var strokePath: NSBezierPath {
         let a = points[0]
         let b = points.last!
-        var path = NSBezierPath()
+        let path = NSBezierPath()
         switch tool {
-        case .select: return
-        case .box: path = rect.outline(radius: radius)
-        case .oval: path = NSBezierPath(ovalIn: rect)
+        case .box: return rect.outline(radius: radius)
+        case .oval: return NSBezierPath(ovalIn: rect)
         case .pen:
             path.move(to: a)
             for point in points.dropFirst() { path.line(to: point) }
@@ -116,9 +116,15 @@ struct Mark {
                 path.move(to: b)
                 path.line(to: CGPoint(x: b.x - radius * cos(angle + d), y: b.y - radius * sin(angle + d)))
             }
+        default: break
+        }
+        return path
+    }
+
+    func draw(on base: Shot) {
+        switch tool {
         case .text:
-            (text as NSString).draw(at: a, withAttributes: [.font: font, .foregroundColor: color])
-            return
+            (text as NSString).draw(at: points[0], withAttributes: [.font: font, .foregroundColor: color])
         case .mosaic:
             guard let part = base.crop(rect) else { return }
             let block = 5 + width * 2
@@ -134,13 +140,14 @@ struct Mark {
                 in: rect, from: .zero, operation: .copy,
                 fraction: 1, respectFlipped: true, hints: nil)
             NSGraphicsContext.restoreGraphicsState()
-            return
+        default:
+            let path = strokePath
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            color.setStroke()
+            path.stroke()
         }
-        path.lineWidth = width
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        color.setStroke()
-        path.stroke()
     }
 }
 
@@ -154,22 +161,60 @@ func bitmap(_ width: Int, _ height: Int) -> CGContext? {
 final class Artwork {
     let base: Shot
     private(set) var marks: [Mark] = []
-    private(set) var future: [Mark] = []
+    private(set) var selectedIndex: Int?
+    var selected: Mark? { selectedIndex.map { marks[$0] } }
+    private enum Edit {
+        case insert(Int, Mark)
+        case remove(Int)
+        case move(Int, [CGPoint])
+    }
+    private var history: [Edit] = []
+    private var future: [Edit] = []
+    var canUndo: Bool { !history.isEmpty }
+    var canRedo: Bool { !future.isEmpty }
     init(_ base: Shot) { self.base = base }
 
-    func add(_ mark: Mark) {
-        marks.append(mark)
+    // 只记录本次改动的标注和原层级。拖动中的预览不写入历史。
+    private func apply(_ edit: Edit) -> Edit {
+        switch edit {
+        case .insert(let i, let mark):
+            marks.insert(mark, at: i)
+            selectedIndex = i
+            return .remove(i)
+        case .remove(let i):
+            selectedIndex = nil
+            return .insert(i, marks.remove(at: i))
+        case .move(let i, let points):
+            let old = marks[i].points
+            marks[i].points = points
+            selectedIndex = i
+            return .move(i, old)
+        }
+    }
+    private func perform(_ edit: Edit) {
+        history.append(apply(edit))
         future.removeAll()
     }
-    func undo() { if let last = marks.popLast() { future.append(last) } }
-    func redo() { if let last = future.popLast() { marks.append(last) } }
-    func roundLastBox(_ radius: CGFloat) {
-        guard marks.last?.tool == .box else { return }
-        marks[marks.count - 1].radius = radius
+    func undo() { if let edit = history.popLast() { future.append(apply(edit)) } }
+    func redo() { if let edit = future.popLast() { history.append(apply(edit)) } }
+    func add(_ mark: Mark) { perform(.insert(marks.count, mark)) }
+    func select(_ index: Int?) { selectedIndex = index }
+    func deleteSelected() {
+        if let i = selectedIndex { perform(.remove(i)) }
+    }
+    func reposition(_ mark: Mark) {
+        guard let i = selectedIndex, mark.points != marks[i].points else { return }
+        perform(.move(i, mark.points))
+    }
+    func roundSelectedBox(_ radius: CGFloat) {
+        guard let i = selectedIndex, marks[i].tool == .box else { return }
+        marks[i].radius = radius
     }
 
-    func drawMarks() {
-        for mark in marks { mark.draw(on: base) }
+    func drawMarks(preview: Mark? = nil) {
+        for (i, mark) in marks.enumerated() {
+            if i == selectedIndex, let preview { preview.draw(on: base) } else { mark.draw(on: base) }
+        }
     }
 
     func result(radius: CGFloat = 0) throws -> Shot {

@@ -143,6 +143,7 @@ struct CoreTests {
             try await translationIntegration()
             try await integrationTests()
         }
+        try markEditingTests()
         try await interactionTests()
         print("全部检查完成")
     }

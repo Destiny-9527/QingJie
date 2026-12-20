@@ -137,16 +137,17 @@ final class CaptureBar: NSView {
     func refresh() {
         guard let canvas else { return }
         for (tool, button) in tools {
-            let selected = tool == canvas.tool && tool != .select
+            let selected = tool == canvas.tool && (tool != .select || canvas.art?.marks.isEmpty == false)
             button.layer?.backgroundColor = selected ? Self.blue.withAlphaComponent(0.18).cgColor : nil
             button.setAccessibilityValue(selected ? 1 : 0)
         }
-        commands[.undo]?.isEnabled = canvas.art?.marks.isEmpty == false
-        commands[.redo]?.isEnabled = canvas.art?.future.isEmpty == false
+        commands[.undo]?.isEnabled = canvas.art?.canUndo == true
+        commands[.redo]?.isEnabled = canvas.art?.canRedo == true
         commands[.scroll]?.isEnabled = canvas.art?.marks.isEmpty != false
         styles.isHidden = isHidden || canvas.tool == .select
         guard !styles.isHidden else { return }
         boxCorners.isHidden = canvas.tool != .box
+        boxCorners.display(canvas.displayedBoxRadius)
         let width = boxCorners.isHidden ? boxCorners.frame.minX - 4 : boxCorners.frame.maxX + 9
         styles.setFrameSize(CGSize(width: width, height: 32))
         let below = frame.maxY + 5

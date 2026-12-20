@@ -34,10 +34,13 @@ final class RadiusControl: NSView {
         slider.toolTip = name + " · 拖到最左侧恢复直角"
         slider.setAccessibilityLabel(name)
         addSubview(slider)
+        display(radius)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func display(_ radius: CGFloat) {
         slider.doubleValue = Double(radius)
         updateLabel()
     }
-    required init?(coder: NSCoder) { fatalError() }
     private func updateLabel() {
         value.stringValue = "\(Int(slider.doubleValue.rounded())) pt"
         slider.setAccessibilityValueDescription(value.stringValue)

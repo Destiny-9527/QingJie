@@ -29,9 +29,13 @@ final class Canvas: NSView, NSTextFieldDelegate {
     var boxRadius: CGFloat {
         didSet {
             preferences.set(Double(boxRadius), forKey: "boxRadius")
-            if tool == .box { art?.roundLastBox(boxRadius) }
+            art?.roundSelectedBox(boxRadius)
             needsDisplay = true
         }
+    }
+    var displayedBoxRadius: CGFloat {
+        if let mark = art?.selected, mark.tool == .box { return mark.radius }
+        return boxRadius
     }
     var onCommand: ((Command, Shot, CGRect) -> Void)?
     var onPick: ((CGWindowID) -> Void)?
@@ -44,6 +48,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         case move(CGRect)
         case resize(CGPoint)
         case draw
+        case edit(MarkHandle?)
     }
     private var drag: Drag?
     private var tracking: NSTrackingArea?
@@ -95,7 +100,9 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
     func setTool(_ value: Tool) {
         endTyping()
+        art?.select(nil)
         tool = value
+        needsDisplay = true
         refreshTools()
         window?.makeFirstResponder(self)
     }
@@ -111,8 +118,13 @@ final class Canvas: NSView, NSTextFieldDelegate {
         if let selection, let art {
             if mode != nil { selection.outline(radius: radius).addClip() }
             NSGraphicsContext.current?.cgContext.translateBy(x: selection.minX, y: selection.minY)
-            art.drawMarks()
-            if field == nil { draft?.draw(on: art.base) }
+            if let selected = art.selected {
+                art.drawMarks(preview: draft)
+                (draft ?? selected).drawSelection(unit: unit)
+            } else {
+                art.drawMarks()
+                if field == nil { draft?.draw(on: art.base) }
+            }
         }
         NSGraphicsContext.restoreGraphicsState()
         guard mode != nil else { return }
@@ -156,6 +168,29 @@ final class Canvas: NSView, NSTextFieldDelegate {
         [r.origin, CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)]
     }
     private var canAdjust: Bool { mode != nil && tool == .select && art?.marks.isEmpty == true }
+    // 控制点和鼠标容差按屏幕上的点数计算，独立编辑器可缩放。
+    private var unit: CGFloat { 1 / (enclosingScrollView?.magnification ?? 1) }
+    private func markTarget(at p: CGPoint, flags: NSEvent.ModifierFlags) -> (index: Int, handle: MarkHandle?)? {
+        guard let art, let selection, selection.contains(p),
+            tool == .select || !flags.contains(.option)
+        else { return nil }
+        let point = p.relative(to: selection.origin)
+        let scale = unit
+        if let i = art.selectedIndex,
+            let handle = art.marks[i].handles(unit: scale).first(where: {
+                hypot($0.point.x - point.x, $0.point.y - point.y) <= 5 * scale
+            })
+        {
+            return (i, handle)
+        }
+        // 从最上层开始命中。绘图时保留空心图形内部，方便继续添加标注。
+        if let i = art.marks.lastIndex(where: {
+            $0.hit(point, tolerance: 4 * scale, includeInterior: tool == .select)
+        }) {
+            return (i, nil)
+        }
+        return nil
+    }
     private func location(_ event: NSEvent) -> CGPoint {
         convert(event.locationInWindow, from: nil).limited(to: bounds)
     }
@@ -173,6 +208,8 @@ final class Canvas: NSView, NSTextFieldDelegate {
                 || hint?.frame.contains(p) == true
         {
             NSCursor.arrow.set()
+        } else if let target = markTarget(at: p, flags: event.modifierFlags) {
+            (target.handle?.cursor ?? .openHand).set()
         } else if canAdjust && selection?.contains(p) == true {
             NSCursor.openHand.set()
         } else if tool == .text {
@@ -193,6 +230,17 @@ final class Canvas: NSView, NSTextFieldDelegate {
             return
         }
         if let rect = selection {
+            if let target = markTarget(at: down, flags: event.modifierFlags) {
+                art?.select(target.index)
+                drag = .edit(target.handle)
+                (target.handle?.cursor ?? .closedHand).set()
+                needsDisplay = true
+                refreshTools()
+                return
+            }
+            art?.select(nil)
+            needsDisplay = true
+            refreshTools()
             if event.clickCount >= 2 && tool == .select && rect.contains(down) {
                 run(.copy)
                 return
@@ -229,9 +277,13 @@ final class Canvas: NSView, NSTextFieldDelegate {
             let y = min(max(0, rect.minY + p.y - down.y), bounds.height - rect.height)
             selection = CGRect(origin: CGPoint(x: x.rounded(), y: y.rounded()), size: rect.size)
         case .resize(let anchor): selection = CGRect(between: anchor, and: p).integral
+        case .edit(let handle):
+            guard let art, let selected = art.selected else { return }
+            draft = selected.dragged(by: p.relative(to: down), handle: handle, within: art.base.size)
         case .draw:
             guard let selection else { return }
             let point = p.limited(to: selection).relative(to: selection.origin)
+            if tool == .pen && draft?.points.last == point { return }
             if tool == .pen || draft?.points.count == 1 {
                 draft?.points.append(point)
             } else {
@@ -247,9 +299,21 @@ final class Canvas: NSView, NSTextFieldDelegate {
             needsDisplay = true
             refreshTools()
         }
+        if case .edit = drag {
+            mouseDragged(with: event)
+            finishEdit(commit: true)
+            mouseMoved(with: event)
+            return
+        }
         if case .draw = drag {
             mouseDragged(with: event)
-            if let mark = draft, mark.tool == .pen || mark.points.first != mark.points.last { art?.add(mark) }
+            if let mark = draft {
+                switch mark.tool {
+                case .pen: art?.add(mark)
+                case .arrow: if mark.points.first != mark.points.last { art?.add(mark) }
+                default: if !mark.rect.isEmpty { art?.add(mark) }
+                }
+            }
             draft = nil
             return
         }
@@ -312,8 +376,26 @@ final class Canvas: NSView, NSTextFieldDelegate {
     override func rightMouseDown(with event: NSEvent) { run(.cancel) }
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53: run(.cancel)
+        case 53:
+            if case .edit = drag { finishEdit(commit: false) } else { run(.cancel) }
         case 36, 76: run(.copy)
+        case 51, 117, 123...126:
+            guard field == nil, drag == nil, let art, let selected = art.selected else { return }
+            let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+            if event.keyCode == 51 || event.keyCode == 117 {
+                art.deleteSelected()
+            } else {
+                let delta: CGPoint
+                switch event.keyCode {
+                case 123: delta = CGPoint(x: -step, y: 0)
+                case 124: delta = CGPoint(x: step, y: 0)
+                case 125: delta = CGPoint(x: 0, y: step)
+                default: delta = CGPoint(x: 0, y: -step)
+                }
+                art.reposition(selected.dragged(by: delta, handle: nil, within: art.base.size))
+            }
+            refreshTools()
+            needsDisplay = true
         default: super.keyDown(with: event)
         }
     }
@@ -334,8 +416,22 @@ final class Canvas: NSView, NSTextFieldDelegate {
         }
         return true
     }
+    private func finishEdit(commit: Bool) {
+        if commit, let draft { art?.reposition(draft) }
+        draft = nil
+        drag = nil
+        needsDisplay = true
+        NSCursor.arrow.set()
+    }
     func run(_ command: Command) {
         endTyping()
+        if case .edit = drag {
+            if command == .undo || command == .redo {
+                finishEdit(commit: false)
+                return
+            }
+            finishEdit(commit: command != .cancel)
+        }
         if command == .cancel {
             onCommand?(.cancel, source, .zero)
             return
@@ -364,6 +460,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
         let w = min(screen.width - 32, max(710, shot.size.width + 36))
         let h = min(screen.height - 80, max(300, shot.size.height + 94))
         let win = Surface(title: "轻截   ·   \(shot.dimensions) 像素", size: CGSize(width: w, height: h))
+        win.acceptsMouseMovedEvents = true
         let container = win.contentView!
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 64, width: w, height: h - 64))
         scroll.hasVerticalScroller = true

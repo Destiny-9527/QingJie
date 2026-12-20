@@ -175,6 +175,22 @@ func interactionTests() async throws {
     moveSlider(shotSlider, to: 0)
     canvas.run(.pin)
     check(raw(output!) == raw(curved), "滑块归零恢复原边缘")
+    drag(CGPoint(x: 110, y: 73), CGPoint(x: 110, y: 129))
+    drag(CGPoint(x: 267, y: 156), CGPoint(x: 414, y: 156))
+    let adjusted = Artwork(sample.crop(box)!)
+    adjusted.add(
+        Mark(
+            tool: .box, points: [CGPoint(x: 16, y: 85), CGPoint(x: 376, y: 139)],
+            color: .systemRed, width: 3, radius: 16))
+    let clean = try adjusted.result()
+    canvas.run(.pin)
+    check(raw(output!) == raw(clean), "红框移动和拉伸后贴图逐像素一致，不输出控制点或原位置红框")
+    canvas.onCommand = { command, shot, _ in if command == .copy { output = shot } }
+    canvas.run(.copy)
+    check(raw(output!) == raw(clean), "复制不包含选中标注的控制点")
+    if CommandLine.arguments.contains("--integration") && CGPreflightScreenCaptureAccess() {
+        try await renderWindow(window, name: "mark-moved")
+    }
     toolbox.place(near: CGRect(x: 105, y: 220, width: 500, height: 235), in: canvas.bounds)
     check(toolbox.frame.maxY < 194 && toolbox.styles.frame.maxY < toolbox.frame.minY, "选区贴底时工具栏和样式条在上方展开")
     let result = try TextReader.read(sample.image)
